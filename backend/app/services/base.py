@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.receipts import action_receipts
 from app.store import store
 
 
@@ -15,6 +16,8 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # 动作兼容对照：配置后由回执职责据此区分原确认、撤回和再次受理资格。
+    ACTION_COMPAT: dict[str, dict[str, Any]] | None = None
 
     def list_entries(
         self,
@@ -65,30 +68,27 @@ class BaseModuleService:
         self.after_create(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def run_action(self, entry_id: int, action: str, *, remark: str | None = None) -> tuple[dict[str, Any] | None, str]:
         with store.edit(self.MODULE):
-            return self._run_action(entry_id, action)
+            return self._run_action(entry_id, action, remark=remark)
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        entry = store.find(self.MODULE, entry_id)
+    def _run_action(
+        self, entry_id: int, action: str, *, remark: str | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
+        action = action_receipts.normalize_action(action)
+        # 动作校验与结果转换均走共用职责，证书确认等沿用统一写法。
+        entry, target = action_receipts.validate_action(self, entry_id, action)
         if entry is None:
-            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
-        target = self.ACTION_RULES.get(action)
-        if target is None:
-            return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
-        hold = self.ACTION_HOLD
-        if hold and action == hold['action']:
-            field = hold['match_field']
-            if not entry.get(field):
-                return None, f"缺少{field}，无法核验"
-            if any(row.get(field) == entry[field] and row['status'] == hold['source_status']
-                   for row in store.rows(hold['source'])):
-                return None, hold['message']
-        entry["status"] = target
-        entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
-        entry["abnormal"] = action in self.NEGATIVE_ACTIONS
+            return None, target
+        action_receipts.apply_action(self, entry, action, target)
         self.after_action(entry, action)
-        return entry, f"{self.ENTITY}已{action}"
+        # 动作实际提交成功后才签发原回执，事务回滚则回执随之回滚，不留成功证明。
+        action_receipts.issue_receipt(self, entry, action, remark=remark)
+        return entry, action_receipts.success_message(self, action)
+
+    def action_blocked(self, entry: dict[str, Any], action: str) -> str | None:
+        """模块自定义动作拦截，返回拒绝原因；默认不拦截。"""
+        return None
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""

@@ -16,6 +16,7 @@
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/services/receipts.py 动作回执共用职责：动作校验、结果转换、原回执
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
 │   ├── app/services/base.py     共享服务骨架
 │   └── app/store.py          内存数据仓库与示例数据
@@ -77,3 +78,17 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 动作回执与后继存证
+
+- 动作校验与结果转换收拢在 `app/services/receipts.py`，各服务经基类沿用统一写法，
+  证书确认等既有动作的返回约定、状态与异常标记保持不变。
+- 动作实际提交成功后才在同一事务内登记动作原回执（`store.action_receipts` 表），
+  回执只追加、不改写；事务中断或回滚时回执一并回滚，不留成功证明。
+- 证书管理与批量签章通过 `ACTION_COMPAT` 动作兼容对照区分原确认（confirm）、
+  撤回（withdraw）和再次受理（readmit）资格；旧确认回执在撤回/重新受理后保持原值。
+- 批次办理方凭动作原回执提交后继存证：
+  `POST /api/batch/{batch_id}/notarizations`，核查凭据效力、授权范围（仅证书管理）
+  与来源未办动作；存证只受理实际有效的一份，其余退回并在待审清单保留退回原因，
+  同一批次只认一份后继存证。待审清单见 `GET /api/notarize/review-queue`。
+- 撤回动作仍按原逻辑设置状态与异常标记；未知动作的失败格式与消息保持原样。

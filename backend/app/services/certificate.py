@@ -2,6 +2,12 @@
 from __future__ import annotations
 
 from app.services.base import BaseModuleService
+from app.services.receipts import (
+    CONFIRM_ACTION,
+    READMIT_ACTION,
+    SUBMIT_ACTION,
+    WITHDRAW_ACTION,
+)
 
 
 class CertificateService(BaseModuleService):
@@ -21,3 +27,10 @@ class CertificateService(BaseModuleService):
     STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
     ACTION_RULES = {"证书确认": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
     NEGATIVE_ACTIONS = ["撤回记录"]
+    # 动作兼容对照：证书管理据此区分原确认、撤回和再次受理资格。
+    ACTION_COMPAT = {
+        "证书确认": {"kind": CONFIRM_ACTION, "negative": False, "readmit_eligible": False},
+        "提交确认": {"kind": SUBMIT_ACTION, "negative": False, "readmit_eligible": False},
+        "撤回记录": {"kind": WITHDRAW_ACTION, "negative": True, "readmit_eligible": False},
+        "再次受理": {"kind": READMIT_ACTION, "negative": False, "readmit_eligible": True},
+    }

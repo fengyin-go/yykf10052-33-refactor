@@ -29,3 +29,8 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+
+
+class NotarizationPayload(BaseModel):
+    receipt_nos: list[str] = Field(default_factory=list)
+    operator: str | None = None

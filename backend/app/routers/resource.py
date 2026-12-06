@@ -8,8 +8,15 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
+from app.schemas import (
+    ActionPayload,
+    ActionResult,
+    EntryPayload,
+    NotarizationPayload,
+    PageResult,
+)
 from app.services import service_for
+from app.services.notarize import NotarizeService
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -19,6 +26,27 @@ def require_service(module: str):
     if service is None:
         raise HTTPException(status_code=404, detail=f"未知业务模块：{module}")
     return service
+
+
+@router.get("/notarize/review-queue", response_model=list)
+def notarization_review_queue() -> list[dict[str, Any]]:
+    """存证待审清单：动作状态同步后的待审/受理/退回记录。"""
+    return NotarizeService().review_queue()
+
+
+@router.post("/batch/{batch_id}/notarizations", response_model=ActionResult)
+def submit_batch_notarization(
+    batch_id: int, payload: NotarizationPayload
+) -> ActionResult:
+    """批次办理方凭动作原回执提交后继存证。"""
+    from app.services.batch import BatchService
+
+    if not payload.receipt_nos:
+        return ActionResult(ok=False, message="未提供动作原回执凭据")
+    entry, message = BatchService().submit_notarization(
+        batch_id, payload.receipt_nos, operator=(payload.operator or "办理人").strip() or "办理人"
+    )
+    return ActionResult(ok=entry is not None, message=message, entry=entry)
 
 
 @router.get("/{module}", response_model=PageResult[dict])
@@ -94,5 +122,7 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    entry, message = service.run_action(
+        entry_id, payload.action.strip(), remark=payload.remark
+    )
     return ActionResult(ok=entry is not None, message=message, entry=entry)

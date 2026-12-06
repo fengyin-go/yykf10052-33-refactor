@@ -19,6 +19,11 @@ class Store:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
             )
+            # 动作原回执独立登记，写入复用当前业务事务连接，事务回滚时回执一并回滚。
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS action_receipts "
+                "(no TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+            )
             db.executemany(
                 "INSERT OR IGNORE INTO modules VALUES (?,?)",
                 [
@@ -65,6 +70,58 @@ class Store:
 
     def find(self, module, entry_id):
         return next((row for row in self.rows(module) if row["id"] == entry_id), None)
+
+    def _receipt_db(self):
+        active = self.active.get()
+        if active is not None:
+            return active[0], False
+        return self.connect(), True
+
+    def save_receipt(self, receipt: dict) -> None:
+        """登记动作原回执；处于业务事务内时复用同一连接，随事务一起提交或回滚。"""
+        db, owns = self._receipt_db()
+        try:
+            db.execute(
+                "INSERT INTO action_receipts VALUES (?,?)",
+                (receipt["receipt_no"], json.dumps(receipt, ensure_ascii=False)),
+            )
+        finally:
+            if owns:
+                db.close()
+
+    def next_receipt_seq(self) -> int:
+        db, owns = self._receipt_db()
+        try:
+            return int(db.execute("SELECT COUNT(*) FROM action_receipts").fetchone()[0]) + 1
+        finally:
+            if owns:
+                db.close()
+
+    def find_receipt(self, receipt_no: str) -> dict | None:
+        db, owns = self._receipt_db()
+        try:
+            row = db.execute(
+                "SELECT payload FROM action_receipts WHERE no=?", (receipt_no,)
+            ).fetchone()
+            return json.loads(row[0]) if row else None
+        finally:
+            if owns:
+                db.close()
+
+    def all_receipts(self) -> list[dict]:
+        db, owns = self._receipt_db()
+        try:
+            rows = db.execute("SELECT payload FROM action_receipts ORDER BY rowid").fetchall()
+        finally:
+            if owns:
+                db.close()
+        return [json.loads(encoded) for encoded, in rows]
+
+    def receipts_for(self, module: str, entry_id: int) -> list[dict]:
+        return [
+            receipt for receipt in self.all_receipts()
+            if receipt.get("module") == module and receipt.get("entry_id") == entry_id
+        ]
 
     def overview(self):
         with closing(self.connect()) as db:
